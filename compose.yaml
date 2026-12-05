@@ -17,7 +17,7 @@ services:
     networks: [backend]
 
   web:
-    image: nginxinc/nginx-unprivileged:1.30-alpine
+    image: nginxinc/nginx-unprivileged:1.31-alpine
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
