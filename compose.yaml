@@ -1,0 +1,71 @@
+# BusApka — środowisko lokalne (Docker Desktop).
+#   docker compose up -d
+#   Aplikacja: http://localhost:8080   Poczta testowa: http://localhost:8025
+# Wszystkie porty są dostępne tylko z Twojego komputera (127.0.0.1).
+name: busapka-dev
+
+services:
+  app:
+    build:
+      context: .
+      target: dev
+    volumes:
+      - .:/var/www/html
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [backend]
+
+  web:
+    image: nginxinc/nginx-unprivileged:1.30-alpine
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./docker/nginx/security-headers.conf:/etc/nginx/snippets/security-headers.conf:ro
+      - ./docker/nginx/empty.conf:/etc/nginx/snippets/realip.conf:ro
+      - ./docker/nginx/empty.conf:/etc/nginx/snippets/fastcgi-https.conf:ro
+      - ./public:/var/www/html/public:ro
+    depends_on: [app]
+    networks: [backend]
+
+  vite:
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm install --no-audit --no-fund && npm run dev -- --host 0.0.0.0"
+    ports:
+      - "127.0.0.1:5173:5173"
+    volumes:
+      - .:/app
+    profiles: [frontend]
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: dev-superuser-password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./database/sql:/sql:ro
+      - ./docker/postgres/init-dev.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 20
+    networks: [backend]
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "127.0.0.1:8025:8025"
+    networks: [backend]
+
+networks:
+  backend: {}
+
+volumes:
+  pgdata: {}

@@ -1,0 +1,107 @@
+# BusApka — testy i kontrole bezpieczeństwa przy każdej zmianie.
+# Akcje są przypięte do skrótów commitów (nie do tagów), żeby podmiana tagu nie wstrzyknęła kodu.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Testy (PHP 8.5 + PostgreSQL 18)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: busapka_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+
+    env:
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: busapka_test
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      DB_APP_ROLE: ''
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.5'
+          extensions: pdo_pgsql, intl, bcmath
+          tools: composer:v2
+          coverage: none
+
+      - name: Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - name: Zależności PHP
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Zasoby front-end
+        run: |
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+          npm run build
+
+      - name: Konfiguracja
+        run: |
+          cp .env.example .env
+          php artisan key:generate --ansi
+
+      - name: Analiza statyczna (Larastan)
+        run: composer types:check
+
+      - name: Testy (PostgreSQL — z wyzwalaczami bazy)
+        run: php artisan test
+
+      - name: Test uprawnień ról bazy danych
+        env:
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          sudo apt-get install -y -qq postgresql-client >/dev/null
+          bash database/sql/test/test-privileges.sh
+
+  style:
+    name: Styl kodu (Pint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Po pierwszym "composer lint" (formatowanie całego kodu) zmień na false.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.5'
+          tools: composer:v2
+          coverage: none
+      - run: composer install --no-interaction --no-progress --prefer-dist
+      - run: composer lint:check

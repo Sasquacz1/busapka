@@ -1,0 +1,26 @@
+# Nic z tego nie trafia do obrazu (sekrety, repozytorium, zależności budowane w środku).
+.git
+.github
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+node_modules
+vendor
+public/build
+public/hot
+storage/logs/*
+storage/framework/cache/*
+storage/framework/sessions/*
+storage/framework/views/*
+storage/app/*
+bootstrap/cache/*.php
+tests
+docs
+deploy
+.phpunit.cache
+.idea
+.vscode
+compose*.yaml
+Dockerfile

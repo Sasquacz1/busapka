@@ -1,0 +1,71 @@
+# BusApka — kontrole bezpieczeństwa: zależności, sekrety w repozytorium, Dockerfile, obraz.
+# Uruchamiane przy zmianach i co tydzień (nowe podatności pojawiają się bez zmian w kodzie).
+name: security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    name: Podatności w zależnościach
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.5'
+          tools: composer:v2
+          coverage: none
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: composer audit
+        run: |
+          composer install --no-interaction --no-progress --prefer-dist --no-scripts
+          composer audit --abandoned=report
+      - name: npm audit (wysokie i krytyczne)
+        run: |
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund --ignore-scripts; else npm install --no-audit --no-fund --ignore-scripts; fi
+          npm audit --audit-level=high
+
+  trivy:
+    name: Trivy (sekrety, konfiguracja, obraz)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instalacja Trivy (podpisane repozytorium apt)
+        run: |
+          sudo apt-get install -y -qq wget gnupg
+          wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg >/dev/null
+          echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main" | sudo tee /etc/apt/sources.list.d/trivy.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq trivy
+      - name: Sekrety i błędy konfiguracji w repozytorium
+        run: trivy fs --scanners secret,misconfig --severity HIGH,CRITICAL --exit-code 1 --skip-dirs docs/prototype .
+      - name: Budowa obrazu aplikacji
+        run: docker build --target app -t busapka-app:ci .
+      - name: Podatności w obrazie
+        run: trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 busapka-app:ci
+
+  semgrep:
+    name: Semgrep (analiza kodu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --quiet semgrep
+      - run: semgrep scan --config p/php --config p/secrets --config p/dockerfile --error --metrics=off --exclude docs/prototype

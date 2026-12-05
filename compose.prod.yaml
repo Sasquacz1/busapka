@@ -1,0 +1,112 @@
+# BusApka — produkcja na jednym serwerze (np. Mikrus 3.0/3.5).
+#
+#   Internet → Cloudflare (WAF, DDoS, TLS) → Tunnel → cloudflared → web (nginx) → app (PHP-FPM)
+#                                                                         ↘ PostgreSQL na hoście (gniazdo unix)
+#
+# Na serwerze NIE ma otwartych portów HTTP/HTTPS: cloudflared sam łączy się z Cloudflare.
+# PostgreSQL działa poza Dockerem i nie nasłuchuje na sieci — aplikacja używa gniazda unix.
+#
+# Uruchamianie: deploy/mikrus/deploy.sh (buduje obrazy, migruje bazę, restartuje usługi).
+name: busapka
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+x-app: &app
+  <<: *hardening
+  image: ${BUSAPKA_APP_IMAGE:-busapka-app:local}
+  pids_limit: 200
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+    - /var/www/html/bootstrap/cache:uid=82,gid=82,mode=0700,size=16m
+  volumes:
+    - type: bind
+      source: ${BUSAPKA_ENV_FILE:-/opt/busapka/.env}
+      target: /var/www/html/.env
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: volume
+      source: storage
+      target: /var/www/html/storage
+    - type: bind
+      source: /var/run/postgresql
+      target: /var/run/postgresql
+      bind:
+        create_host_path: false
+  networks: [backend]
+
+services:
+  app:
+    <<: *app
+    build:
+      context: .
+      target: app
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    <<: *app
+    command: ["php", "artisan", "queue:work", "--sleep=3", "--tries=3", "--max-time=3600", "--memory=128", "--no-ansi"]
+    mem_limit: 256m
+    depends_on: [app]
+
+  scheduler:
+    <<: *app
+    command: ["php", "artisan", "schedule:work", "--no-ansi"]
+    mem_limit: 192m
+    depends_on: [app]
+
+  web:
+    <<: *hardening
+    image: ${BUSAPKA_WEB_IMAGE:-busapka-web:local}
+    build:
+      context: .
+      target: web
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    mem_limit: 96m
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      backend: {}
+      edge:
+        ipv4_address: 172.30.0.10
+
+  cloudflared:
+    <<: *hardening
+    # Przypnij konkretną wersję (np. cloudflare/cloudflared:2026.11.0) i aktualizuj przez Dependabot.
+    image: ${CLOUDFLARED_IMAGE:?Ustaw CLOUDFLARED_IMAGE w deploy/.env.compose}
+    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"]
+    env_file:
+      - ${BUSAPKA_TUNNEL_ENV:-/opt/busapka/cloudflared.env}
+    mem_limit: 128m
+    depends_on: [web]
+    networks: [edge]
+
+networks:
+  backend:
+    driver: bridge
+  # Sieć tylko dla tunelu i nginx. cloudflared nie widzi aplikacji ani bazy.
+  edge:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  storage: {}
